@@ -191,4 +191,26 @@ async function renderScenes(browser, count, sizes = [[2400, 1600], [320, 213]]) 
   return out.map((sz) => sz.map((b) => Buffer.from(b, 'base64')));
 }
 
-module.exports = { buildJpeg, exifApp1, exifTime, exifOffset, writeLibrary, renderScenes };
+/* A memory card's bytes, as a disk image: noise, with each photo's JPEG at
+   a sector boundary (`at`, else after the one before), the way a camera
+   writes them. [{ t, tz, image, at? }] → the image's file, and each photo's
+   bytes and offset. */
+function writeCard(file, photos, size = 16 << 20) {
+  const card = Buffer.alloc(size);
+  for (let i = 0; i < size; i += 4) card.writeUInt32LE((Math.imul(i + 1, 2654435761) >>> 0) & 0x7f7f7f7f, i);
+  let at = 64 * 512;
+  const out = [];
+  for (const p of photos) {
+    const tz = p.tz ?? 0;
+    const bytes = buildJpeg({ dateTime: exifTime(p.t, tz), offset: exifOffset(tz), width: 2400, height: 1600, orientation: p.orientation }, { image: p.image });
+    if (p.at != null) at = p.at;
+    if (at + bytes.length > size) throw new Error('card too small');
+    bytes.copy(card, at);
+    out.push({ ...p, bytes, at });
+    at = Math.ceil((at + bytes.length + 512 * 7) / 512) * 512;
+  }
+  fs.writeFileSync(file, card);
+  return out;
+}
+
+module.exports = { buildJpeg, exifApp1, exifTime, exifOffset, writeLibrary, renderScenes, writeCard };

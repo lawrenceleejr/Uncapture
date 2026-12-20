@@ -36,9 +36,9 @@ const pageUrl = (base) => `${base}/?key=${KEYS[base]}`;
 // headers for a test's own request to the API: the key and the page's header
 const keyed = (base, more = {}) => ({ 'X-Uncapture-Key': KEYS[base], ...more });
 
-function startServer(lib, { env = {}, home } = {}) {
+function startServer(lib, { env = {}, home, args = [] } = {}) {
   const tmp = home || fs.mkdtempSync(path.join(os.tmpdir(), 'uncapture-home-'));
-  const proc = spawn(BIN, ['--serve', '--no-open', '--port', '0', '--fake', lib], { env: { ...process.env, HOME: tmp, TZ: 'UTC', ...env } });
+  const proc = spawn(BIN, ['--serve', '--no-open', '--port', '0', '--fake', lib, ...args], { env: { ...process.env, HOME: tmp, TZ: 'UTC', ...env } });
   const base = new Promise((resolve, reject) => {
     let out = '';
     proc.stdout.on('data', (d) => {
