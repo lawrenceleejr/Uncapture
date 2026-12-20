@@ -7,8 +7,9 @@ use serde_json::json;
 use std::sync::Arc;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-pub fn run(src: Arc<dyn PhotoSource>) {
+pub fn run(src: Arc<dyn PhotoSource>, card_images: Vec<std::path::PathBuf>) {
     let srv = server::App::new(src, "tauri");
+    *srv.card_images.lock().unwrap() = card_images;
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
