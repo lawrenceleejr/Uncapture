@@ -343,7 +343,6 @@ body.on-card .photos-only { display: none !important; }
 .card-item { display: flex; width: 100%; justify-content: space-between; align-items: baseline; gap: 16px; padding: 9px 4px; border-bottom: 1px solid var(--hair); color: var(--ink); text-align: left; }
 .card-item .muted { font-size: 12px; }
 .card-item.on { color: var(--accent); }
-.card-item.on::before { content: ""; }
 .cards-none { color: var(--muted); padding: 12px 4px; border-bottom: 1px solid var(--hair); }
 #cards-status { min-height: 20px; color: var(--ink); }
 .caption .done { color: var(--muted); font-size: 11px; }
