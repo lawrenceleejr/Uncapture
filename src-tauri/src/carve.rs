@@ -177,10 +177,13 @@ pub fn jpeg_shape(r: &dyn ReadAt, start: u64, max: u64) -> Option<JpegShape> {
             break;
         }
         let mut m = s.byte(pos + 1)?;
+        let at = pos;
         while m == 0xff {
             pos += 1;
-            if pos + 2 > limit {
-                broke_at = limit;
+            // a few fill bytes before a marker are allowed; a long run of
+            // 0xFF is erased flash, not this file any more
+            if pos + 2 > limit || pos - at > 64 {
+                broke_at = at;
                 break 'segments;
             }
             m = s.byte(pos + 1)?;
@@ -832,6 +835,18 @@ pub mod tests {
             assert!(c.len <= at as u64);
         }
         assert_eq!(jpeg(&card, at as u64).unwrap().len, next.len() as u64);
+    }
+
+    #[test]
+    fn erased_flash_after_a_broken_jpeg_is_not_part_of_it() {
+        let j = jpeg_bytes(1600, 1200, "2024:06:01 10:00:00", 1, "X", false);
+        let cut = j.len() / 2;
+        let mut card = vec![0xffu8; 8 << 20];
+        card[..cut].copy_from_slice(&j[..cut]);
+        if let Some(c) = jpeg(&card, 0) {
+            assert!(c.partial);
+            assert!(c.len <= cut as u64 + 2, "it ends where the erased flash starts, not {} bytes on", c.len);
+        }
     }
 
     #[test]

@@ -108,6 +108,47 @@ a library with a Shared Library (see TESTING.md). If a photo is already gone
 by the time I delete, because I deleted it on my phone, it's skipped and
 reported.
 
+## Rescuing photos from a memory card
+
+`I` (or the link at the bottom of the start screen) rescues photos from a
+camera's memory card instead: the ones still on it and the ones deleted
+from it. It's the idea of [sd-rescue](https://ochias.github.io/sd-rescue/),
+which runs PhotoRec over a whole card into a folder, but here I see the
+card's photos first and copy off only the ones I want.
+
+1. Put the card in. If macOS says the disk isn't readable, click
+   **Ignore**, never Initialize.
+2. Press `I`, pick the card, `↵`. Uncapture unmounts it (so macOS doesn't
+   write to it) and macOS asks for an administrator's password: reading a
+   whole disk needs one. Uncapture itself never runs as root; macOS's
+   `authopen` opens the card read-only and hands it over.
+3. Uncapture reads the whole card, start to end (about a minute for every
+   5 GB), and finds every photo on it by its own structure, as PhotoRec
+   does: JPEGs, and RAW files (CR2, CR3, NEF, ARW, DNG, ORF, RW2, PEF, RAF).
+   A deleted photo is still there until the camera writes over it. The
+   start screen shows how far it has got, with a tick along the card
+   wherever photos were found. The photos show up while it reads.
+4. They're clusters, the same as in Photos, with the same keys. Here a keep
+   means rescue: `1`–`9`, `A` for a whole cluster. Nothing is deleted and
+   nothing on the card changes. A RAW+JPEG pair is one photo.
+5. Review (`R`) shows what's kept. `↵` copies it into
+   `~/Pictures/Rescued/<card> <date>/`, named by when each was taken;
+   `⇧↵` adds it to Photos instead (a RAW+JPEG pair as one item, with its
+   date and place). Rescued photos say so (✓).
+6. `I` again goes back to Photos. The card stays unmounted, so it can be
+   taken out.
+
+What was read is remembered, so the same card opens at once the next time,
+and a read that was stopped goes on from where it stopped. A sector that
+can't be read is taken as blank and counted, and a run of them is skipped,
+so a failing card is still read through. A photo whose end was written over
+shows as "partial": what's left of it.
+
+Videos aren't looked for yet, nor HEIF photos, and a photo the camera wrote
+in pieces (rare on a card that was formatted in the camera) comes back
+whole only up to its first piece. With `--card FILE`, a disk image of a
+card (made with `dd`) is offered beside the real cards.
+
 ## Install
 
 Download the `.dmg` for Apple Silicon or Intel from
@@ -140,6 +181,7 @@ To try it without touching Photos, on any computer:
 ```bash
 npm run demo           # made-up photos in build/demo, opened in the browser
 uncapture --serve --fake ~/some/folder/of/jpegs
+uncapture --serve --fake ~/some/folder/of/jpegs --card ~/card.img   # and a card's disk image
 ```
 
 With `--fake`, a folder of JPEGs stands in for the library: deleting moves

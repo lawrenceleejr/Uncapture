@@ -5,6 +5,12 @@
 The first version, not yet tried against a real Photos library: see
 TESTING.md.
 
+- Rescue photos from a memory card (`I`), deleted ones too: the card is read
+  start to end (read-only, after macOS's password), its photos (JPEG, and
+  RAW: CR2, CR3, NEF, ARW, DNG, ORF, RW2, PEF, RAF) show as clusters with
+  the same keys, and Review copies the ones kept into a folder (`↵`) or
+  into Photos (`⇧↵`). The idea of sd-rescue, without PhotoRec.
+
 - Clusters of photos taken close together, with a window from 5 s to 30 min
   (`[` `]`); a burst always stays in one cluster.
 - Photos and videos stored sideways (iPhone portrait shots) show upright;

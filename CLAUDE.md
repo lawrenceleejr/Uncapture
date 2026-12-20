@@ -46,6 +46,48 @@ release build: `cargo test --release --no-default-features`.
   Objective-C helper needs a stub compiler: see the end of TESTING.md). CI
   builds it on macOS.
 
+## Memory cards: `card.rs`, `carve.rs`
+
+Rescuing photos from a memory card (`I`), the idea of sd-rescue (PhotoRec
+over a card), done in Uncapture's viewer.
+
+- `carve.rs`: pure functions over `ReadAt`, unit-tested on bytes in memory.
+  At each 512-byte boundary (`signature`): a JPEG is followed through its
+  segments and entropy-coded data to its EOI (MPF "large thumbnail" images
+  are part of it, and its smaller pictures); a TIFF RAW's length is its
+  furthest IFD, value, strip, tile or JPEG, and its pictures the decodable
+  (not lossless) JPEGs in it; RAF from its header; CR3 from its boxes (the
+  full JPEG in `mdat`, PRVW, CMT1/CMT2). A JPEG that breaks off is kept as
+  `partial`.
+- `card.rs`: `Disk` reads the card in aligned 1 MB blocks (raw devices take
+  nothing else), the last 96 kept; an unreadable sector is zeros, counted,
+  and a run of 8 skips the rest of the block. Cards are `diskutil list
+  external physical` (through `plutil` to JSON); opening one unmounts it
+  and gets the file from `/usr/libexec/authopen -stdoutpipe` over a socket
+  (SCM_RIGHTS): the app never runs as root, the card is only ever opened
+  read-only. **Never write to the card.** `--card FILE` offers disk images
+  (the tests).
+- `CardSource` is a `PhotoSource`: one scan thread, start to end, skipping
+  over each file found; thumbnail workers make 360 px thumbnails from what
+  was just read (still in the block cache). Found files and progress are
+  kept in `Application Support/Uncapture/card/<key>/index.json` (key: the
+  card's size and first MB), so a card opens at once the next time and a
+  stopped read resumes. A RAW and a JPEG with the same time, sub-second and
+  camera are one asset (id from the first file's offset, so it's stable
+  while the scan goes on). Undated photos sit beside the photo before them
+  on the card.
+- The server: `App.card_app` is the card open now; while there is one,
+  every `/api` request but `/api/card/*` goes to the card's own App (the
+  same key and window; marks and settings in `card/state.json`; no asset
+  cache). Photos-only endpoints answer 400 on a card. A keep means rescue
+  (`delOf` is empty on a card; `review()` is the kept photos);
+  `/api/rescue` re-derives what's kept, copies it into
+  `~/Pictures/Rescued/<card> <date>/` or through the Photos source's
+  `restore` (a `Kept` of JPEG + RAW as the alternate photo), then takes the
+  keeps off and records `rescued`.
+- The page reloads on opening and closing a card (`onCard()` everywhere
+  else), and polls `/api/state` for the read's progress.
+
 ## Flipping must stay instant: 50 ms budget
 
 Same rule and same machinery as Brackit: a key press visibly changes the
@@ -164,7 +206,8 @@ minutes (a picture or thumbnail batch that never came). See its
 
 - `src-tauri/src/`: `server.rs` (HTTP API), `cluster.rs` (clusters,
   filters, the rule), `source.rs`, `fake.rs`, `exif.rs`, `photokit.rs`,
-  `gui.rs` (window + Mac menu bar), `main.rs`.
+  `card.rs` and `carve.rs` (memory cards), `gui.rs` (window + Mac menu
+  bar), `main.rs`.
 - `web/`: `app.js` (everything), `index.html`, `style.css`, `icon.svg`.
 - `test/`: `server.test.js`, `fixture.js` (EXIF JPEGs), `ui/*.test.js`.
 

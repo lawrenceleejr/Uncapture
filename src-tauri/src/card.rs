@@ -537,7 +537,9 @@ impl CardSource {
                     let at = base + k as u64;
                     if let Some(c) = carve::carve(&*self.disk, at, sig) {
                         let f = Found::new(at, c);
-                        next = (at + f.len.max(1) + SECTOR - 1) / SECTOR * SECTOR;
+                        // past a whole file (its own previews aren't photos);
+                        // not past one that broke off: where it broke isn't sure
+                        next = if f.partial { at + SECTOR } else { (at + f.len.max(1) + SECTOR - 1) / SECTOR * SECTOR };
                         let n = {
                             let mut i = self.idx.write().unwrap();
                             i.found.push(f);
