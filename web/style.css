@@ -325,3 +325,25 @@ body.loupe-on .look .frame, body.loupe-on #solo-frame { cursor: none; }
 @media (max-width: 760px) {
   #bar kbd, #fs-btn, #help-btn, #filters-btn { display: none !important; }
 }
+
+/* ---------- a memory card ---------- */
+#card-mark { color: var(--accent); letter-spacing: .14em; text-transform: uppercase; font-size: 10.5px; }
+body.on-card .photos-only { display: none !important; }
+/* the card from start to end: a hairline, darker as far as it's been read,
+   and a tick wherever photos were found, as tall as how many */
+#card-bar { width: 100%; height: 22px; display: block; margin: 2px 0 6px; overflow: visible; }
+#card-bar .card-all { stroke: var(--faint); stroke-width: 1; }
+#card-bar .card-read { stroke: var(--ink); stroke-width: 1; }
+#card-bar .card-found { stroke: var(--muted); stroke-width: 1; }
+#card-text { font-size: 12.5px; }
+#card-text b { color: var(--ink); font-weight: 400; }
+.start-card { margin: 22px 0 0; }
+#cards { position: fixed; inset: 0; z-index: 45; background: rgba(13,13,12,.94); display: grid; place-items: center; }
+#cards-list { margin: 14px 0 12px; border-top: 1px solid var(--hair); }
+.card-item { display: flex; width: 100%; justify-content: space-between; align-items: baseline; gap: 16px; padding: 9px 4px; border-bottom: 1px solid var(--hair); color: var(--ink); text-align: left; }
+.card-item .muted { font-size: 12px; }
+.card-item.on { color: var(--accent); }
+.card-item.on::before { content: ""; }
+.cards-none { color: var(--muted); padding: 12px 4px; border-bottom: 1px solid var(--hair); }
+#cards-status { min-height: 20px; color: var(--ink); }
+.caption .done { color: var(--muted); font-size: 11px; }

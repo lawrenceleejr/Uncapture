@@ -640,10 +640,15 @@ impl CardSource {
         let secs = t0.elapsed().as_secs_f64();
         let rate = if secs > 1.0 && i.read > from { (i.read - from) as f64 / secs } else { 0.0 };
         let raws = i.found.iter().filter(|f| !f.is_jpeg()).count();
+        // where on the card they were found, in 120 stretches
+        let mut bins = vec![0u32; 120];
+        for f in &i.found {
+            bins[((f.off as u128 * 120 / i.size.max(1) as u128) as usize).min(119)] += 1;
+        }
         json!({
             "id": self.info.id, "name": self.info.name, "detail": self.info.detail,
             "size": i.size, "read": i.read, "done": i.done, "scanning": self.scanning.load(Ordering::SeqCst),
-            "found": i.found.len(), "raws": raws, "bad": i.bad, "rate": rate.round(), "finished": i.finished,
+            "found": i.found.len(), "raws": raws, "bad": i.bad, "rate": rate.round(), "finished": i.finished, "bins": bins,
         })
     }
 

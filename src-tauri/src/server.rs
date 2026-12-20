@@ -541,12 +541,11 @@ impl App {
 
     /// Everything that would be deleted with this window, over the whole
     /// library (whatever the view's filters): clusters with their deletions.
-    /// A card: the clusters with photos to rescue (kept, not rescued yet),
-    /// and those photos.
+    /// A card: the clusters with photos to rescue (kept: a rescue takes the
+    /// keep off), and those photos.
     fn review(&self, window: u32) -> Vec<(Vec<usize>, Vec<usize>)> {
         if self.card.is_some() {
-            let rescued: HashSet<String> = self.state.lock().unwrap().rescued.iter().map(|r| short_id(&r.local)).collect();
-            let keep: HashSet<String> = self.marks().0.into_iter().filter(|id| !rescued.contains(id)).collect();
+            let keep = self.marks().0;
             let lib = self.lib.read().unwrap();
             let f = Filter { window, ..Default::default() };
             return cluster::build(&lib.assets, &f, &local_offset)
@@ -1015,7 +1014,7 @@ fn api(app: &Arc<App>, mut req: Request, path: &str, params: &HashMap<String, St
             let window = body["window"].as_u64().map(|w| cluster::snap_window(w as u32)).unwrap_or(app.state.lock().unwrap().settings.window);
             let to_photos = body["to"].as_str() == Some("photos");
             let wanted: HashSet<String> = ids_of(&body["ids"]).into_iter().collect();
-            // only what Review shows: kept, not rescued yet (re-derived here)
+            // only what Review shows: kept (re-derived here, not taken on trust)
             let targets: Vec<(String, String, usize)> = {
                 let groups = app.review(window);
                 let lib = app.lib.read().unwrap();
