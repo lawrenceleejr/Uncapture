@@ -6,6 +6,8 @@
 //        terminal mode: serve the UI and open a browser. --fake uses a folder
 //        of JPEGs instead of the Photos library (tests, Linux, trying it out).
 
+mod card;
+mod carve;
 mod cluster;
 mod exif;
 mod fake;

@@ -19,6 +19,9 @@ pub struct Exif {
     pub thumb: Option<(u64, u64)>,
     /// GPS latitude and longitude, degrees (south and west negative)
     pub gps: Option<(f64, f64)>,
+    /// the camera (IFD0 Make and Model): pairs a RAW with its JPEG on a card
+    pub make: Option<String>,
+    pub model: Option<String>,
 }
 
 pub fn read(path: &Path) -> Option<Exif> {
@@ -26,6 +29,14 @@ pub fn read(path: &Path) -> Option<Exif> {
     let mut buf = Vec::new();
     f.by_ref().take(1 << 20).read_to_end(&mut buf).ok()?;
     parse(&buf)
+}
+
+/// The same, from a TIFF structure on its own (a RAW file, or the TIFF in a
+/// Canon CR3's CMT boxes), its offsets counted from `b[0]`.
+pub fn parse_tiff(b: &[u8]) -> Exif {
+    let mut e = Exif { orientation: 1, ..Default::default() };
+    tiff(b, 0, &mut e);
+    e
 }
 
 pub fn parse(b: &[u8]) -> Option<Exif> {
@@ -113,6 +124,9 @@ fn tiff(b: &[u8], base: u64, e: &mut Exif) {
     }
     let t = Tiff { b, le: &b[0..2] == b"II" };
     let ifd0 = t.u32(4) as usize;
+    if ifd0 >= b.len() {
+        return;
+    }
     let mut exif_at = None;
     let mut gps_at = None;
     for (tag, typ, count, field) in t.entries(ifd0) {
@@ -121,6 +135,12 @@ fn tiff(b: &[u8], base: u64, e: &mut Exif) {
             0x8769 => exif_at = Some(t.value(typ, field) as usize),
             0x8825 => gps_at = Some(t.value(typ, field) as usize),
             0x0132 if e.date.is_none() => e.date = Some(t.ascii(count, field)),
+            0x010f => e.make = Some(t.ascii(count, field)),
+            0x0110 => e.model = Some(t.ascii(count, field)),
+            // (a CR3's CMT2 is an Exif IFD on its own: its tags come first)
+            0x9003 => e.date = Some(t.ascii(count, field)),
+            0x9011 => e.offset = parse_offset(&t.ascii(count, field)),
+            0x9291 => e.subsec_ms = parse_subsec(&t.ascii(count, field)),
             _ => {}
         }
     }
