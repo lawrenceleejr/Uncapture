@@ -107,6 +107,39 @@ Build from source (`npm ci && npm run app`) or open the `.dmg` from CI.
       shows (Info), the undocumented `fileSize` key isn't there and it's
       estimating from pixels.
 
+## Memory cards
+
+- [ ] **Which cards.** With a camera's card in a reader, `I` lists it by its
+      volume name ("EOS_DIGITAL"), "SD card · 64.0 GB · disk4"; a USB
+      stick shows too. Take the card out: it goes from the list in 2 s.
+- [ ] **Password.** `↵`: the card is unmounted (it leaves the Finder's
+      sidebar), macOS asks for an administrator's password, and the card's
+      start screen opens. Cancel the password: the picker says so, and
+      nothing else happens.
+- [ ] **Reading.** The card row fills in while the card is read, the time
+      left is about right (a USB 3 reader: 80–90 MB/s), and photos appear
+      in the clusters while it reads. Compare the count with the camera's
+      own count of what's on the card, plus what was deleted.
+- [ ] **Deleted photos.** Take 5 photos, delete 2 in the camera, read the
+      card: all 5 are found. Format the card in the camera (a quick
+      format), read it again: they're still found.
+- [ ] **RAW+JPEG.** A card shot in RAW+JPEG shows one photo per shot
+      ("RAW+JPEG"); its preview is the JPEG. RAW only: the RAW's embedded
+      preview shows, upright for a portrait shot. Check each camera make
+      you have (Canon CR2 and CR3, Nikon NEF, Sony ARW, Fujifilm RAF).
+- [ ] **Rescue into a folder.** Keep a few, `R`, `↵`: they're in
+      ~/Pictures/Rescued/<card> <date>/, open in Preview, the RAWs too;
+      Show in Finder opens the folder.
+- [ ] **Rescue into Photos.** `⇧↵`: they're in Photos with the right date
+      and place; a RAW+JPEG pair is one item with "RAW" on it (if Photos
+      won't take the pair, the JPEG alone goes in: check which).
+- [ ] **Nothing written.** After all this, the card mounts as before and
+      the camera shows the same photos.
+- [ ] **Again.** `I` back to Photos, put the card back, `I`, `↵`: it opens at
+      once (read before), the marks still there.
+- [ ] **A failing card**, if you have one: the read goes on to the end and
+      says how much couldn't be read.
+
 ## 2. Denied, and updates
 
 - [ ] In System Settings → Privacy & Security → Photos, turn Uncapture off.
@@ -133,7 +166,8 @@ Build from source (`npm ci && npm run app`) or open the `.dmg` from CI.
 ## 4. The rest of the app
 
 - [ ] The Mac menu bar has Flip and Keep, Look Closely, Clusters and
-      Filters, Review and Delete; each item does what its key does.
+      Filters, Review and Delete, Memory Card; each item does what its key
+      does.
 - [ ] `F` and the green button both go full screen; the bar and footer
       appear when the mouse is near the top or bottom.
 - [ ] Flipping feels instant on a 9-photo cluster, and with `→` held down.

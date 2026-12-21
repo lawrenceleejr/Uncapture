@@ -41,6 +41,11 @@ pub const HDR: u32 = 2;
 pub const PANORAMA: u32 = 4;
 #[allow(dead_code)]
 pub const PORTRAIT: u32 = 8;
+// photos found on a memory card (card.rs)
+pub const RAW: u32 = 16;
+pub const RAW_PAIR: u32 = 32;
+pub const UNDATED: u32 = 64;
+pub const PARTIAL: u32 = 128;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Asset {

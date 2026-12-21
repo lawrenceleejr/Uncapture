@@ -11,6 +11,7 @@
   <header id="bar">
     <div class="left">
       <span class="mark">Uncapture</span>
+      <span id="card-mark" hidden></span>
       <span id="where" class="muted"></span>
     </div>
     <div class="center"><span id="counter"></span></div>
@@ -37,6 +38,7 @@
         <button id="auth-open" class="btn primary">Open Privacy Settings <kbd>↵</kbd></button>
       </div>
       <p class="muted small">macOS asks again after each update of Uncapture: the permission belongs to the app's signature, and an update has a new one.</p>
+      <p class="muted small"><button id="auth-card" class="link">Or rescue photos from a memory card <kbd>I</kbd></button></p>
       <div id="auth-status" class="muted"></div>
     </div>
   </main>
@@ -48,8 +50,18 @@
         <h1>Uncapture</h1>
         <span class="start-head-actions"><button id="start-return" class="link" title="Back to the clusters (Esc)" hidden>Back to the clusters <kbd>Esc</kbd></button></span>
       </div>
-      <p class="lede">Photos taken close together, side by side. Keep the best; the rest are deleted from Photos.</p>
-      <p class="keyline"><kbd>←</kbd><kbd>→</kbd> clusters <kbd>j</kbd><kbd>k</kbd> photos <kbd>1</kbd>–<kbd>9</kbd> keep <kbd>D</kbd> delete <kbd>S</kbd> ♥ <kbd>H</kbd> hide <kbd>Space</kbd> look closely <kbd>`</kbd> loupe <kbd>R</kbd> review <kbd>?</kbd> every key</p>
+      <p class="lede" id="start-lede">Photos taken close together, side by side. Keep the best; the rest are deleted from Photos.</p>
+      <p class="keyline" id="card-keyline" hidden><kbd>←</kbd><kbd>→</kbd> clusters <kbd>j</kbd><kbd>k</kbd> photos <kbd>1</kbd>–<kbd>9</kbd> keep to rescue <kbd>A</kbd> keep all <kbd>Space</kbd> look closely <kbd>`</kbd> loupe <kbd>R</kbd> review and rescue <kbd>I</kbd> back to Photos <kbd>?</kbd> every key</p>
+      <p class="keyline" id="photos-keyline"><kbd>←</kbd><kbd>→</kbd> clusters <kbd>j</kbd><kbd>k</kbd> photos <kbd>1</kbd>–<kbd>9</kbd> keep <kbd>D</kbd> delete <kbd>S</kbd> ♥ <kbd>H</kbd> hide <kbd>Space</kbd> look closely <kbd>`</kbd> loupe <kbd>R</kbd> review <kbd>?</kbd> every key</p>
+
+      <!-- a memory card: how much of it has been read, and what was found -->
+      <div class="start-row" id="card-row" hidden>
+        <div class="start-label">The card <span id="card-detail" class="muted"></span>
+          <span class="quick"><button id="card-rescan" title="Read the whole card again">Read it again</button><button id="card-close" title="Done with the card: back to the Photos library (I)">Back to Photos <kbd>I</kbd></button></span>
+        </div>
+        <svg id="card-bar" height="10" preserveAspectRatio="none"></svg>
+        <div id="card-text" class="muted"></div>
+      </div>
 
       <div class="start-row" id="chart-row">
         <div class="start-label">
@@ -76,10 +88,10 @@
 
       <div class="start-row options">
         <label class="opt" title="Hide photos that have no others near them (C)"><input type="checkbox" id="opt-clusters"> Clusters only <kbd>C</kbd></label>
-        <label class="opt" title="Only photos taken on one day of the year, in earlier years (T)"><input type="checkbox" id="opt-daily"> Daily cleanup: on this day in earlier years <kbd>T</kbd></label>
-        <span id="daily-status" class="muted"></span>
-        <label class="opt" title="Only videos, every one of them (V)"><input type="checkbox" id="opt-videos"> Videos only <kbd>V</kbd></label>
-        <label class="opt" title="Only screenshots, every one of them (P)"><input type="checkbox" id="opt-shots"> Screenshots only <kbd>P</kbd></label>
+        <label class="opt photos-only" title="Only photos taken on one day of the year, in earlier years (T)"><input type="checkbox" id="opt-daily"> Daily cleanup: on this day in earlier years <kbd>T</kbd></label>
+        <span id="daily-status" class="muted photos-only"></span>
+        <label class="opt photos-only" title="Only videos, every one of them (V)"><input type="checkbox" id="opt-videos"> Videos only <kbd>V</kbd></label>
+        <label class="opt photos-only" title="Only screenshots, every one of them (P)"><input type="checkbox" id="opt-shots"> Screenshots only <kbd>P</kbd></label>
       </div>
 
       <!-- the space Uncapture has cleared, over time -->
@@ -94,6 +106,7 @@
         <button id="start-review" class="link" title="Review what will be deleted (R)">Review <span class="num" id="start-review-n">0</span> <kbd>R</kbd></button>
         <button id="start-open" class="btn primary">Open <kbd>↵</kbd></button>
       </div>
+      <p class="start-card photos-only"><button id="start-card" class="link" title="Find the photos on a memory card, deleted ones too, and copy the ones you keep off it (I)">Rescue photos from a memory card… <kbd>I</kbd></button></p>
     </div>
   </main>
 
@@ -130,6 +143,7 @@
       </div>
       <div class="review-actions">
         <button id="open-photos" class="link" title="Open the Photos app">Open Photos</button>
+        <button id="rescue-photos-btn" class="btn quiet" hidden>Add to Photos <kbd>⇧↵</kbd></button>
         <button id="delete-btn" class="btn primary">Delete from Photos… <kbd>↵</kbd></button>
         <button id="review-close" class="link close" title="Close (Esc or R)" aria-label="Close review">×</button>
       </div>
@@ -149,6 +163,21 @@
       <div class="first-actions">
         <button id="first-cancel" class="btn quiet">Cancel <kbd>Esc</kbd></button>
         <button id="first-go" class="btn primary">Continue <kbd>↵</kbd></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- which memory card to read -->
+  <section id="cards" hidden>
+    <div class="first-inner">
+      <h2>Rescue photos from a memory card</h2>
+      <p>Put the card in. If macOS says the disk isn't readable, click <b>Ignore</b>, never Initialize.</p>
+      <div id="cards-list"></div>
+      <p class="muted small">Uncapture reads the whole card, so it finds deleted photos too, and it changes nothing on it: the card is unmounted first, and macOS asks for an administrator's password to read it. Reading takes about a minute for every 5 GB. Keep the photos to rescue, and Review copies them into a folder or into Photos.</p>
+      <div id="cards-status" class="muted"></div>
+      <div class="first-actions">
+        <button id="cards-cancel" class="btn quiet">Cancel <kbd>Esc</kbd></button>
+        <button id="cards-open" class="btn primary" disabled>Read this card <kbd>↵</kbd></button>
       </div>
     </div>
   </section>

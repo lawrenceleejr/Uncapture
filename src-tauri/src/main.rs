@@ -6,6 +6,8 @@
 //        terminal mode: serve the UI and open a browser. --fake uses a folder
 //        of JPEGs instead of the Photos library (tests, Linux, trying it out).
 
+mod card;
+mod carve;
 mod cluster;
 mod exif;
 mod fake;
@@ -25,11 +27,12 @@ fn main() {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
             "uncapture — keep the best of each burst of photos, delete the rest\n\n\
-             usage: uncapture [--serve] [--port 4880] [--no-open] [--fake FOLDER]\n\n  \
+             usage: uncapture [--serve] [--port 4880] [--no-open] [--fake FOLDER] [--card IMAGE]\n\n  \
              --serve    run in the terminal and use Uncapture in your browser\n  \
              --port     port to listen on (default 4880)\n  \
              --no-open  don't open a browser window\n  \
-             --fake     a folder of JPEGs instead of the Photos library"
+             --fake     a folder of JPEGs instead of the Photos library\n  \
+             --card     a disk image of a memory card, to offer beside the real cards (repeatable)"
         );
         return;
     }
@@ -46,12 +49,17 @@ fn main() {
         serve_mode(&args, src);
     } else {
         #[cfg(feature = "gui")]
-        gui::run(src);
+        gui::run(src, card_images(&args));
     }
 }
 
 fn arg_after(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// `--card FILE`, any number of times: disk images offered as cards.
+pub fn card_images(args: &[String]) -> Vec<std::path::PathBuf> {
+    args.windows(2).filter(|w| w[0] == "--card").filter_map(|w| std::fs::canonicalize(&w[1]).ok()).collect()
 }
 
 fn source_for(fake: Option<String>) -> Result<Arc<dyn PhotoSource>, String> {
@@ -68,6 +76,7 @@ fn source_for(fake: Option<String>) -> Result<Arc<dyn PhotoSource>, String> {
 fn serve_mode(args: &[String], src: Arc<dyn PhotoSource>) {
     let port = arg_after(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(4880u16);
     let app = server::App::new(src, "browser");
+    *app.card_images.lock().unwrap() = card_images(args);
     // the link carries this launch's key: only whoever has it can use the API
     let key = app.key.clone();
     let port = server::start(app, port).expect("could not start server");

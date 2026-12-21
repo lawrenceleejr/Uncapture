@@ -7,8 +7,9 @@ use serde_json::json;
 use std::sync::Arc;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-pub fn run(src: Arc<dyn PhotoSource>) {
+pub fn run(src: Arc<dyn PhotoSource>, card_images: Vec<std::path::PathBuf>) {
     let srv = server::App::new(src, "tauri");
+    *srv.card_images.lock().unwrap() = card_images;
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -155,6 +156,20 @@ fn build_menu<R: tauri::Runtime>(h: &tauri::AppHandle<R>) -> tauri::Result<tauri
                 "Review and Delete",
                 true,
                 &[&item("review", "Review Deletions   R")?, &item("delete", "Delete from Photos…   ↵ in Review")?, &item("undo", "Undo   B")?, &P::separator(h)?, &item("openphotos", "Open Photos")?],
+            )?,
+            &Submenu::with_items(
+                h,
+                "Memory Card",
+                true,
+                &[
+                    &item("card", "Rescue Photos from a Memory Card…   I")?,
+                    &item("closecard", "Back to Photos (Done with the Card)   I")?,
+                    &P::separator(h)?,
+                    &item("rescuefolder", "Rescue into a Folder   ↵ in Review")?,
+                    &item("rescuephotos", "Rescue into Photos   ⇧↵ in Review")?,
+                    &P::separator(h)?,
+                    &item("rescan", "Read the Card Again")?,
+                ],
             )?,
             &Submenu::with_items(h, "Window", true, &[&P::minimize(h, None)?, &P::close_window(h, None)?])?,
             &Submenu::with_items(h, "Help", true, &[&item("menu", "Menu   M")?, &item("keys", "Keyboard Shortcuts   ?")?])?,

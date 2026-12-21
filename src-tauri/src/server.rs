@@ -1,6 +1,7 @@
 //! Local HTTP server: serves the UI and a small JSON API on 127.0.0.1. Shared
 //! by the app window (Tauri) and the terminal/browser mode (`--serve`).
 
+use crate::card::{self, CardSource};
 use crate::cluster::{self, Filter, Ymd};
 use crate::source::*;
 use chrono::{Datelike, TimeZone};
@@ -58,6 +59,17 @@ struct State {
     /// photos hidden with H (newest last): B shows them again, one by one,
     /// across launches
     hidden: Vec<Hidden>,
+    /// a card's photos already copied off it (card/state.json only)
+    rescued: Vec<Rescued>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Rescued {
+    local: String,
+    /// "folder" or "photos"
+    to: String,
+    /// s since 1970
+    at: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -127,6 +139,22 @@ fn sharp_file(id: &str) -> PathBuf {
 
 pub struct App {
     src: Arc<dyn PhotoSource>,
+    state_file: PathBuf,
+    /// A card's App (its own marks and settings, in card/state.json): the
+    /// card. None for the Photos library's.
+    card: Option<Arc<CardSource>>,
+    /// a card's App: the Photos library, to add rescued photos to
+    photos: Option<Arc<dyn PhotoSource>>,
+    /// The Photos library's App: the card open now. While there is one, the
+    /// API (all but /api/card/) is the card's.
+    card_app: RwLock<Option<Arc<App>>>,
+    /// disk images to offer as cards (`--card FILE`)
+    pub card_images: Mutex<Vec<PathBuf>>,
+    card_opening: Mutex<()>,
+    /// photos being copied off the card: (done, of)
+    rescuing: Mutex<(usize, usize)>,
+    /// where the last rescue went (Show in Finder)
+    last_rescue: Mutex<Option<PathBuf>>,
     sharp: Mutex<Sharp>,
     /// sharp copies resized for the page: (id, px) → JPEG, a few hundred
     sharp_sized: Mutex<(HashMap<(String, u32), Arc<Vec<u8>>>, std::collections::VecDeque<(String, u32)>)>,
@@ -136,7 +164,7 @@ pub struct App {
     sizes: Mutex<HashMap<String, Option<u64>>>,
     refresh: Mutex<(bool, bool)>, // (running, again)
     pub shell: &'static str,
-    pub window: std::sync::OnceLock<WindowCtl>,
+    pub window: Arc<std::sync::OnceLock<WindowCtl>>,
     /// A secret made at each launch. Only the app's own window (or the link
     /// printed by --serve) has it, and every /api request must carry it, so
     /// other programs on this Mac can't use Uncapture's Photos access.
@@ -255,15 +283,19 @@ fn fmt_day(d: Ymd) -> String {
 }
 
 impl App {
-    pub fn new(src: Arc<dyn PhotoSource>, shell: &'static str) -> Arc<App> {
-        let state: State = fs::read(data_dir().join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        // files exported for sharing in an earlier run aren't needed any more,
-        // nor sharp copies from before pictures were turned upright
-        let _ = fs::remove_dir_all(data_dir().join("share"));
-        let _ = fs::remove_dir_all(data_dir().join("sharp"));
-        let app = Arc::new(App {
-            key: new_key(),
+    #[allow(clippy::too_many_arguments)]
+    fn bare(src: Arc<dyn PhotoSource>, shell: &'static str, key: String, window: Arc<std::sync::OnceLock<WindowCtl>>, state_file: PathBuf, state: State, card: Option<Arc<CardSource>>, photos: Option<Arc<dyn PhotoSource>>) -> App {
+        App {
+            key,
             src,
+            state_file,
+            card,
+            photos,
+            card_app: RwLock::new(None),
+            card_images: Mutex::new(Vec::new()),
+            card_opening: Mutex::new(()),
+            rescuing: Mutex::new((0, 0)),
+            last_rescue: Mutex::new(None),
             sharp: Mutex::new(Sharp::default()),
             sharp_sized: Mutex::new((HashMap::new(), Default::default())),
             lib: RwLock::new(Lib::default()),
@@ -272,10 +304,20 @@ impl App {
             sizes: Mutex::new(HashMap::new()),
             refresh: Mutex::new((false, false)),
             shell,
-            window: std::sync::OnceLock::new(),
+            window,
             undo_copying: Mutex::new((0, 0)),
             undo_lock: Mutex::new(()),
-        });
+        }
+    }
+
+    pub fn new(src: Arc<dyn PhotoSource>, shell: &'static str) -> Arc<App> {
+        let state_file = data_dir().join("state.json");
+        let state: State = fs::read(&state_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // files exported for sharing in an earlier run aren't needed any more,
+        // nor sharp copies from before pictures were turned upright
+        let _ = fs::remove_dir_all(data_dir().join("share"));
+        let _ = fs::remove_dir_all(data_dir().join("sharp"));
+        let app = Arc::new(App::bare(src, shell, new_key(), Arc::new(std::sync::OnceLock::new()), state_file, state, None, None));
         // a week-old undo, or one left half-made by a crash, is dropped
         let _ = undo_batch();
         let _ = fs::remove_dir_all(data_dir().join("undo-new"));
@@ -295,13 +337,45 @@ impl App {
         app
     }
 
+    /// The App for a card just opened: the same key and window, its own
+    /// marks and settings (all photos, not only clusters, to start with).
+    fn open_card(self: &Arc<Self>, src: Arc<CardSource>) -> Arc<App> {
+        let state_file = data_dir().join("card").join("state.json");
+        let state: State = fs::read(&state_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| State {
+            settings: Settings { clusters_only: false, ..Default::default() },
+            ..Default::default()
+        });
+        let app = Arc::new(App::bare(src.clone(), self.shell, self.key.clone(), self.window.clone(), state_file, state, Some(src), Some(self.src.clone())));
+        let weak = Arc::downgrade(&app);
+        app.src.on_change(Box::new(move || {
+            if let Some(a) = weak.upgrade() {
+                a.refresh();
+            }
+        }));
+        app.refresh();
+        app
+    }
+
+    /// The card open now, if any.
+    fn current_card(&self) -> Option<Arc<App>> {
+        self.card_app.read().unwrap().clone()
+    }
+
+    fn close_card(&self) {
+        if let Some(old) = self.card_app.write().unwrap().take() {
+            if let Some(c) = &old.card {
+                c.close();
+            }
+        }
+    }
+
     fn cache_file(&self) -> PathBuf {
         data_dir().join(format!("assets-{}.json", self.src.name()))
     }
 
     fn save_state(&self) {
         let s = self.state.lock().unwrap();
-        write_atomic(&data_dir().join("state.json"), &serde_json::to_vec_pretty(&*s).unwrap_or_default());
+        write_atomic(&self.state_file, &serde_json::to_vec_pretty(&*s).unwrap_or_default());
     }
 
     fn set_assets(&self, all: Vec<Asset>, loaded: bool) {
@@ -332,9 +406,11 @@ impl App {
                 let t0 = std::time::Instant::now();
                 let all = app.src.assets();
                 let ms = t0.elapsed().as_millis() as u64;
-                println!("  read {} photos and videos in {} ms", all.len(), ms);
+                if app.card.is_none() {
+                    println!("  read {} photos and videos in {} ms", all.len(), ms);
+                    write_atomic(&app.cache_file(), &serde_json::to_vec(&all).unwrap_or_default());
+                }
                 app.lib.write().unwrap().fetch_ms = ms;
-                write_atomic(&app.cache_file(), &serde_json::to_vec(&all).unwrap_or_default());
                 app.set_assets(all, true);
             }
             let mut r = app.refresh.lock().unwrap();
@@ -465,7 +541,21 @@ impl App {
 
     /// Everything that would be deleted with this window, over the whole
     /// library (whatever the view's filters): clusters with their deletions.
+    /// A card: the clusters with photos to rescue (kept: a rescue takes the
+    /// keep off), and those photos.
     fn review(&self, window: u32) -> Vec<(Vec<usize>, Vec<usize>)> {
+        if self.card.is_some() {
+            let keep = self.marks().0;
+            let lib = self.lib.read().unwrap();
+            let f = Filter { window, ..Default::default() };
+            return cluster::build(&lib.assets, &f, &local_offset)
+                .into_iter()
+                .filter_map(|c| {
+                    let r: Vec<usize> = c.iter().copied().filter(|&i| keep.contains(&lib.assets[i].id)).collect();
+                    (!r.is_empty()).then_some((c, r))
+                })
+                .collect();
+        }
         let (keep, del) = self.marks();
         let lib = self.lib.read().unwrap();
         let f = Filter { window, ..Default::default() };
@@ -672,7 +762,12 @@ fn handle(app: Arc<App>, req: Request) {
         if *req.method() != Method::Get && get_header(&req, "X-Uncapture") != Some("1") {
             return err(req, 403, "missing X-Uncapture header");
         }
-        api(&app, req, &path, &params);
+        if path.starts_with("/api/card/") {
+            return card_api(&app, req, &path);
+        }
+        // a card open: the API is the card's
+        let target = app.current_card().unwrap_or(app);
+        api(&target, req, &path, &params);
     } else {
         // the page, opened with the launch's key: it gets the key as a cookie
         // (HttpOnly: the page's scripts never see it)
@@ -720,7 +815,11 @@ fn serve_static(req: Request, path: &str, cookie: Option<String>) {
 fn state_json(app: &App) -> Value {
     let s = app.state.lock().unwrap();
     let lib = app.lib.read().unwrap();
+    let on_card = app.card.is_some();
     json!({
+        "card": app.card.as_ref().map(|c| c.status()),
+        "rescued": s.rescued.iter().map(|r| short_id(&r.local)).collect::<Vec<_>>(),
+        "photosAuth": app.photos.as_ref().map(|p| p.authorization()),
         "source": app.src.name(),
         "auth": app.src.authorization(),
         "shell": app.shell,
@@ -731,7 +830,7 @@ fn state_json(app: &App) -> Value {
         "deletions": s.deletions,
         "today": fmt_day(today()),
         "firstDeleteSeen": s.first_delete_seen,
-        "undo": undo_json(&undo_batch()),
+        "undo": if on_card { Value::Null } else { undo_json(&undo_batch()) },
         "hidden": s.hidden.iter().map(|h| json!({ "id": short_id(&h.local), "at": h.at })).collect::<Vec<_>>(),
         "windows": cluster::WINDOWS,
         "library": { "version": lib.version, "count": lib.assets.len(), "loading": lib.loading, "loaded": lib.loaded, "fetchMs": lib.fetch_ms },
@@ -770,6 +869,8 @@ fn assets_json(lib: &Lib) -> Vec<u8> {
         if a.shared {
             flags |= 8;
         }
+        // a card's: RAW, RAW+JPEG, no date, broken off
+        flags |= a.subtypes & (RAW | RAW_PAIR | UNDATED | PARTIAL);
         let tz = a.tz.map(|t| t.to_string()).unwrap_or_else(|| "null".into());
         let _ = write!(s, "[\"{}\",{},{},{},{},{},{},{}", a.id, a.created, tz, kind, a.width, a.height, (a.duration * 10.0).round() / 10.0, flags);
         match a.location {
@@ -894,8 +995,83 @@ fn api(app: &Arc<App>, mut req: Request, path: &str, params: &HashMap<String, St
         }
     }
 
+    if app.card.is_some()
+        && post
+        && matches!(path, "/api/delete" | "/api/undo" | "/api/hide" | "/api/unhide" | "/api/favorite" | "/api/sharp" | "/api/daily-done" | "/api/authorize")
+    {
+        return err(req, 400, "that's for the Photos library: nothing on the card changes");
+    }
+
     match (path, get, post, put) {
         ("/api/state", true, _, _) => send_json(req, 200, state_json(app)),
+        ("/api/rescue", true, _, _) => {
+            let (done, of) = *app.rescuing.lock().unwrap();
+            send_json(req, 200, json!({ "rescuing": [done, of] }))
+        }
+        ("/api/rescue", _, true, _) => {
+            let Some(card) = app.card.clone() else { return err(req, 400, "no card is open") };
+            let body = read_json(&mut req);
+            let window = body["window"].as_u64().map(|w| cluster::snap_window(w as u32)).unwrap_or(app.state.lock().unwrap().settings.window);
+            let to_photos = body["to"].as_str() == Some("photos");
+            let wanted: HashSet<String> = ids_of(&body["ids"]).into_iter().collect();
+            // only what Review shows: kept (re-derived here, not taken on trust)
+            let targets: Vec<(String, String, usize)> = {
+                let groups = app.review(window);
+                let lib = app.lib.read().unwrap();
+                groups.iter().flat_map(|(_, r)| r.iter().map(|&i| (lib.assets[i].id.clone(), lib.assets[i].local_id.clone(), i))).filter(|(id, _, _)| wanted.contains(id)).collect()
+            };
+            let photos = app.photos.clone();
+            if to_photos && !photos.as_ref().map(|p| p.authorization().allowed()).unwrap_or(false) {
+                return err(req, 400, "Uncapture isn't allowed to add to Photos yet: allow it on the Photos side first, or save to a folder");
+            }
+            let dir = if to_photos { data_dir().join("card").join("import") } else { rescue_dir(&card.info.name) };
+            let sizes: HashMap<String, u64> = app.sizes_of(&targets.iter().map(|t| t.2).collect::<Vec<_>>()).into_iter().collect();
+            let _one = app.undo_lock.lock().unwrap();
+            let n = targets.len();
+            *app.rescuing.lock().unwrap() = (0, n);
+            let (mut done, mut bytes, mut error) = (Vec::new(), 0u64, None);
+            for (k, (id, local, _)) in targets.iter().enumerate() {
+                let r = if to_photos {
+                    let tmp = dir.join(id);
+                    let _ = fs::remove_dir_all(&tmp);
+                    let r = card.for_photos(id, &tmp).and_then(|kept| photos.as_ref().ok_or_else(|| "no Photos library".to_string())?.restore(&tmp, &kept)).map(|_| ());
+                    let _ = fs::remove_dir_all(&tmp);
+                    r
+                } else {
+                    card.write_files(id, &dir, true).map(|_| ())
+                };
+                match r {
+                    Ok(()) => {
+                        done.push(local.clone());
+                        bytes += sizes.get(id).copied().unwrap_or(0);
+                    }
+                    Err(e) => error = Some(e),
+                }
+                *app.rescuing.lock().unwrap() = (k + 1, n);
+            }
+            *app.rescuing.lock().unwrap() = (0, 0);
+            {
+                let mut s = app.state.lock().unwrap();
+                s.keep.retain(|l| !done.contains(l));
+                s.rescued.retain(|r| !done.contains(&r.local));
+                let at = unix_now();
+                s.rescued.extend(done.iter().map(|l| Rescued { local: l.clone(), to: if to_photos { "photos" } else { "folder" }.into(), at }));
+            }
+            app.save_state();
+            if !to_photos && !done.is_empty() {
+                *app.last_rescue.lock().unwrap() = Some(dir.clone());
+            }
+            let shown = dir.strip_prefix(home()).map(|p| format!("~/{}", p.display())).unwrap_or_else(|_| dir.display().to_string());
+            send_json(
+                req,
+                200,
+                json!({
+                    "rescued": done.len(), "failed": n - done.len(), "error": error, "bytes": bytes,
+                    "to": if to_photos { "photos" } else { "folder" }, "folder": if to_photos { Value::Null } else { json!(shown) },
+                    "toDelete": app.delete_count(window),
+                }),
+            )
+        }
         ("/api/authorize", _, true, _) => {
             let before = app.src.authorization();
             let auth = app.src.request_authorization();
@@ -1357,6 +1533,11 @@ fn api(app: &Arc<App>, mut req: Request, path: &str, params: &HashMap<String, St
             match body["what"].as_str() {
                 Some("privacy") => open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Photos"),
                 Some("photos") => open_app("Photos"),
+                // the folder the last rescue went to, in the Finder
+                Some("rescued") => match app.last_rescue.lock().unwrap().clone() {
+                    Some(d) => open_url(&d.to_string_lossy()),
+                    None => return err(req, 404, "nothing rescued to a folder yet"),
+                },
                 _ => return err(req, 400, "unknown"),
             }
             send_json(req, 200, json!({}))
@@ -1374,6 +1555,62 @@ fn api(app: &Arc<App>, mut req: Request, path: &str, params: &HashMap<String, St
                 None => json!({}),
             };
             send_json(req, 200, out)
+        }
+        _ => err(req, 404, "not found"),
+    }
+}
+
+/// Where photos rescued from a card go: ~/Pictures/Rescued/<card> <date>.
+fn rescue_dir(card: &str) -> PathBuf {
+    let name: String = card.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':')).take(60).collect();
+    let name = name.trim().trim_start_matches('.').trim();
+    let name = if name.is_empty() { "Card" } else { name };
+    home().join("Pictures").join("Rescued").join(format!("{} {}", name, fmt_day(today())))
+}
+
+/// Cards: which there are, opening one (the API is then the card's), closing it.
+fn card_api(root: &Arc<App>, mut req: Request, path: &str) {
+    let get = *req.method() == Method::Get;
+    match (path, get) {
+        ("/api/card/list", true) => {
+            let cards = card::list(&root.card_images.lock().unwrap());
+            let open = root.current_card().and_then(|a| a.card.as_ref().map(|c| c.info.id.clone()));
+            send_json(req, 200, json!({ "cards": cards, "open": open }))
+        }
+        ("/api/card/open", false) => {
+            let body = read_json(&mut req);
+            let id = body["id"].as_str().unwrap_or("").to_string();
+            let _one = root.card_opening.lock().unwrap();
+            let images = root.card_images.lock().unwrap().clone();
+            let Some(info) = card::list(&images).into_iter().find(|c| c.id == id) else {
+                return err(req, 404, "that card isn't there any more");
+            };
+            root.close_card();
+            // (on a Mac this waits for the administrator's password)
+            match card::open(&info) {
+                Ok(disk) => {
+                    let src = CardSource::open(info, disk, &data_dir().join("card"), Some(root.src.clone()));
+                    let app = root.open_card(src);
+                    *root.card_app.write().unwrap() = Some(app);
+                    send_json(req, 200, json!({ "open": id }))
+                }
+                Err(e) => err(req, 500, &e),
+            }
+        }
+        ("/api/card/close", false) => {
+            root.close_card();
+            send_json(req, 200, json!({ "open": null }))
+        }
+        ("/api/card/rescan", false) => match root.current_card().and_then(|a| a.card.clone()) {
+            Some(c) => {
+                c.rescan();
+                send_json(req, 200, json!({ "card": c.status() }))
+            }
+            None => err(req, 400, "no card is open"),
+        },
+        ("/api/card/status", true) => {
+            let st = root.current_card().and_then(|a| a.card.as_ref().map(|c| c.status()));
+            send_json(req, 200, json!({ "card": st }))
         }
         _ => err(req, 404, "not found"),
     }

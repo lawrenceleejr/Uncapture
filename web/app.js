@@ -38,6 +38,7 @@ const S = {
   focus: 0, // position of the focused photo in the cluster
   keep: new Set(),
   del: new Set(),
+  rescued: new Set(), // a card's photos already copied off it
   settings: { window: 60, clustersOnly: true, daily: false, videosOnly: false, screenshotsOnly: false, from: null, to: null },
   toDelete: 0,
   solo: null, // {zoom}
@@ -75,6 +76,8 @@ function niceDay(d, withYear = true) {
 const fmtBytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? Math.round(b / 1e6) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB');
 const fmtDur = (s) => (s > 0 ? `${Math.floor(s / 60)}:${z2(Math.floor(s % 60))}` : '');
 const fmtWindow = (s) => (s < 60 ? `${s} s` : `${s / 60} min`);
+// a memory card is open: its photos instead of the Photos library's (card.rs)
+const onCard = () => !!(S.server && S.server.source === 'card');
 
 /* ------------------------------------------------------------ boot */
 
@@ -92,7 +95,9 @@ async function boot() {
   Object.assign(S.settings, S.server.settings);
   S.keep = new Set(S.server.marks.keep);
   S.del = new Set(S.server.marks.del);
+  S.rescued = new Set(S.server.rescued || []);
   bindUi();
+  setCardMode();
   buildHelp();
   if (!authorized()) return showAuth();
   await loadLibrary();
@@ -111,6 +116,8 @@ async function loadAssets() {
     id, t, tz, w, h, dur, lat, lon,
     kind: kind === 1 ? 'video' : kind === 2 ? 'live' : 'photo',
     fav: !!(flags & 1), shot: !!(flags & 2), burst: !!(flags & 4), shared: !!(flags & 8),
+    // a card's: RAW, RAW+JPEG, no date in it, broken off
+    raw: !!(flags & 16), pair: !!(flags & 32), undated: !!(flags & 64), partial: !!(flags & 128),
   }));
   S.byId = new Map(S.assets.map((a) => [a.id, a]));
   for (const a of S.assets) a.day = dayKey(wall(a));
@@ -123,7 +130,7 @@ async function loadLibrary() {
     S.server = await api('GET', '/api/state');
     const lib = S.server.library;
     if (lib.loaded || (!lib.loading && i > 0) || (lib.count > 0 && i === 0)) break;
-    $('#start-status').textContent = 'Reading your Photos library…';
+    $('#start-status').textContent = onCard() ? 'Opening the card…' : 'Reading your Photos library…';
     await new Promise((r) => setTimeout(r, 400));
   }
   $('#start-status').textContent = '';
@@ -203,7 +210,7 @@ function updateDeleteCount() {
   $('#start-review').classList.toggle('has', n > 0);
   const c = $('#c-del');
   c.innerHTML = '';
-  c.append(el('b', '', fmtN(n)), ' to delete so far');
+  c.append(el('b', '', fmtN(n)), onCard() ? ' to rescue so far' : ' to delete so far');
 }
 
 let toastTimer = null;
@@ -232,6 +239,7 @@ function showStart() {
   $('#opt-shots').checked = S.settings.screenshotsOnly;
   renderDaily();
   renderSaved();
+  renderCard();
   ST.bins = chartBins();
   drawChart();
   showDailyRows();
@@ -240,6 +248,7 @@ function showStart() {
 
 // Daily cleanup shows the calendar of days in place of the chart of dates.
 function showDailyRows() {
+  if (onCard()) S.settings.daily = false;
   $('#chart-row').hidden = S.settings.daily;
   $('#cal-row').hidden = !S.settings.daily;
   if (S.settings.daily) drawCalendar();
@@ -248,7 +257,7 @@ function showDailyRows() {
 /* Cleared so far: the total, a sparkline of it growing from the first delete
    to today (a step at each delete, the last value marked), and the facts. */
 function renderSaved() {
-  const log = S.server.deletions || [];
+  const log = (!onCard() && S.server.deletions) || [];
   $('#saved-row').hidden = !log.length;
   if (!log.length) return;
   const bytes = log.reduce((t, d) => t + d.bytes, 0);
@@ -329,7 +338,7 @@ function refreshStart() {
         ? `${dayName(dailyDay())}: ${lib.years.map(([y]) => y).join(' · ')}`
         : `Nothing from ${dailyDay() === todayMD() ? 'this day' : dayName(dailyDay())} in earlier years`
       : rangeLabel();
-    $('#big-sub').textContent = `${where} · of ${fmtN(S.assets.length)} in the library`;
+    $('#big-sub').textContent = `${where} · of ${fmtN(S.assets.length)} ${onCard() ? 'found on the card' : 'in the library'}`;
     $('#start-open').disabled = n === 0;
   }, 60);
 }
@@ -895,6 +904,7 @@ const focusedId = () => {
 // keeper is untouched; once it has one, its other photos go, except
 // favorites, which go only when marked with X. A photo marked with X goes.
 function delOf(c) {
+  if (onCard()) return new Set(); // (nothing on a card is deleted; a keeper is rescued)
   const hasKeeper = c.some((id) => S.keep.has(id));
   const out = new Set();
   for (const id of c) {
@@ -908,7 +918,8 @@ function changeMarks(c, fn) {
   noteMarks(c, focusedId());
   const before = delOf(c).size;
   fn();
-  S.toDelete += delOf(c).size - before;
+  if (onCard()) S.toDelete = rescueCount();
+  else S.toDelete += delOf(c).size - before;
   updateDeleteCount();
   TL.version++;
   updateMarksUi();
@@ -933,9 +944,23 @@ function clearCluster() {
   const c = cur();
   if (c) changeMarks(c, () => c.forEach((id) => (S.keep.delete(id), S.del.delete(id))));
 }
+// A card's photos kept: what Review rescues (a rescue takes the keep off,
+// so a photo kept again is copied again: into Photos after a folder, say).
+function rescueCount() {
+  let n = 0;
+  for (const id of S.keep) if (S.byId.has(id)) n++;
+  return n;
+}
+
 function toggleDel(id) {
   const a = S.byId.get(id);
   const c = cur();
+  if (onCard()) {
+    // nothing is deleted from a card: D only takes a keep off
+    if (S.keep.has(id)) changeMarks(c, () => S.keep.delete(id));
+    else toast('Nothing on the card is deleted or changed. 1–9 keeps a photo to rescue.', { ms: 3000 });
+    return;
+  }
   changeMarks(c, () => {
     if (S.del.has(id)) S.del.delete(id);
     else {
@@ -949,6 +974,7 @@ function toggleDel(id) {
 // S: the heart in Photos, written to the library at once. A favorite is
 // never marked for deletion by a keeper, so this also takes it off the list.
 async function toggleFavorite() {
+  if (onCard()) return toast('Hearts are for Photos: rescue it into Photos first', { ms: 2600 });
   const id = focusedId();
   const a = S.byId.get(id);
   if (!a || !cur()) return;
@@ -981,6 +1007,7 @@ async function setFavorite(id, on, quiet) {
    B (or ⌘Z) shows it again, when it's the latest thing in the history; the
    server keeps the list, so earlier sessions' hides can be undone too. */
 async function hidePhoto() {
+  if (onCard()) return toast('Hiding is for Photos: nothing on the card changes', { ms: 2600 });
   const c = cur();
   const id = focusedId();
   const a = S.byId.get(id);
@@ -1670,19 +1697,29 @@ function sharpened(ids) {
 function caption(a, pos) {
   const c = el('div', 'caption');
   const key = el('span', 'key', pos < 9 ? String(pos + 1) : '·');
-  key.title = pos < 9 ? `Keep this photo (${pos + 1})` : 'Keep this photo';
+  const keepWord = onCard() ? 'Keep this photo to rescue' : 'Keep this photo';
+  key.title = pos < 9 ? `${keepWord} (${pos + 1})` : keepWord;
   key.onclick = (e) => {
     e.stopPropagation();
     S.focus = pos;
     toggleKeep(a.id);
     updateFocusUi();
   };
-  c.append(key, el('span', 'time', `${fmtDay(a, false)}  ${fmtTime(a)}`));
+  c.append(key, el('span', 'time', a.undated ? 'no date' : `${fmtDay(a, false)}  ${fmtTime(a)}`));
   if (a.fav) c.append(el('span', 'fav', '♥'));
+  cardTags(a, c);
   if (a.kind === 'video') c.append(el('span', 'kind', `▶ ${fmtDur(a.dur)}`));
   else if (a.kind === 'live') c.append(el('span', 'kind', 'Live'));
   if (a.shot) c.append(el('span', 'kind', 'Screenshot'));
   return c;
+}
+
+// What a card's photo is: RAW, a RAW+JPEG pair, broken off; rescued already.
+function cardTags(a, c) {
+  if (a.pair) c.append(el('span', 'kind', 'RAW+JPEG'));
+  else if (a.raw) c.append(el('span', 'kind', 'RAW'));
+  if (a.partial) c.append(el('span', 'kind', 'partial'));
+  if (S.rescued.has(a.id)) c.append(el('span', 'done', '✓ rescued'));
 }
 
 // Marked for deletion: dimmed and struck through, one level hairline across
@@ -1712,6 +1749,10 @@ function render() {
           ? 'No screenshots here.\nPress P for photos too, or O for dates and filters.'
           : S.settings.daily
           ? 'Nothing from this day in earlier years.\nPress T for all dates, or O for dates and filters.'
+          : onCard()
+          ? S.assets.length
+            ? 'No photos here.\nPress C to show single photos too, or O for dates and filters.'
+            : 'No photos found on the card yet.\nPress O to see how far it has been read.'
           : 'No clusters here.\nPress C to show single photos too, ] for a longer window, or O for dates and filters.'
       )
     );
@@ -1821,7 +1862,7 @@ function metaLine(c) {
   const b = S.byId.get(c.at(-1));
   const span = Math.round((b.t - a.t) / 1000);
   const dur = span < 1 ? '' : span < 120 ? ` · over ${span} s` : ` · over ${Math.round(span / 60)} min`;
-  $('#c-date').textContent = `${fmtDay(a)}  ${fmtTime(a)}`;
+  $('#c-date').textContent = a.undated ? 'No date (beside the photos before it on the card)' : `${fmtDay(a)}  ${fmtTime(a)}`;
   $('#c-n').textContent = `${c.length} photo${c.length === 1 ? '' : 's'}${dur}`;
 }
 
@@ -2086,12 +2127,15 @@ function renderSoloCaption() {
     });
     cap.append(keys);
   }
-  cap.append(el('span', 'time', `${fmtDay(a)}  ${fmtTime(a)}`));
+  cap.append(el('span', 'time', a.undated ? 'no date' : `${fmtDay(a)}  ${fmtTime(a)}`));
   if (a.lat != null) cap.append(geoLine(a, 'place'));
   if (a.fav) cap.append(el('span', 'fav', '♥'));
   if (a.kind === 'video') cap.append(el('span', 'kind', `▶ ${fmtDur(a.dur)}`));
+  cardTags(a, cap);
   const hint = el('span', 'hint');
-  hint.innerHTML = `${S.keep.has(id) ? 'kept' : d.has(id) ? 'to delete' : ''} &nbsp;<kbd>j</kbd><kbd>k</kbd> photos <kbd>↵</kbd> keep <kbd>D</kbd> delete <kbd>S</kbd> ♥ <kbd>H</kbd> hide <kbd>E</kbd> share <kbd>Z</kbd> actual pixels <kbd>\`</kbd> loupe <kbd>Space</kbd> back`;
+  hint.innerHTML = onCard()
+    ? `${S.keep.has(id) ? 'to rescue' : ''} &nbsp;<kbd>j</kbd><kbd>k</kbd> photos <kbd>↵</kbd> keep to rescue <kbd>E</kbd> share <kbd>Z</kbd> actual pixels <kbd>\`</kbd> loupe <kbd>Space</kbd> back`
+    : `${S.keep.has(id) ? 'kept' : d.has(id) ? 'to delete' : ''} &nbsp;<kbd>j</kbd><kbd>k</kbd> photos <kbd>↵</kbd> keep <kbd>D</kbd> delete <kbd>S</kbd> ♥ <kbd>H</kbd> hide <kbd>E</kbd> share <kbd>Z</kbd> actual pixels <kbd>\`</kbd> loupe <kbd>Space</kbd> back`;
   cap.append(hint);
 }
 
@@ -2425,21 +2469,37 @@ async function loadReview() {
 // What's marked now (the page's own rule, so toggling here shows at once).
 function reviewIds() {
   const out = [];
+  if (onCard()) {
+    for (const g of RV.data.clusters) for (const id of g.ids) if (S.keep.has(id)) out.push(id);
+    return out;
+  }
   for (const g of RV.data.clusters) for (const id of g.ids) if (delOf(g.ids).has(id)) out.push(id);
   return out;
 }
 
+// the photos of a group Review acts on: deleted, or (a card) rescued
+const pickOf = (ids) => (onCard() ? new Set(ids.filter((id) => S.keep.has(id))) : delOf(ids));
+
 function renderReview() {
+  const card = onCard();
   const ids = reviewIds();
   const bytes = ids.reduce((s, id) => s + (RV.bytes[id] || 0), 0);
   const n = ids.length;
-  $('#review-title').textContent = n ? `Delete ${fmtN(n)} photo${n === 1 ? '' : 's'} · frees about ${fmtBytes(bytes)}` : 'Nothing to delete';
-  const favs = ids.filter((id) => S.byId.get(id)?.fav).length;
-  const groups = RV.data.clusters.filter((g) => delOf(g.ids).size).length;
-  $('#review-sub').textContent = n
-    ? `from ${fmtN(groups)} cluster${groups === 1 ? '' : 's'} at a ${fmtWindow(RV.data.window)} window${favs ? ` · ${favs} favorite${favs === 1 ? '' : 's'} marked with X` : ''} · click or X to keep one`
-    : 'Keep at least one photo in a cluster (1–9) and the rest of it will show here.';
+  const groups = RV.data.clusters.filter((g) => pickOf(g.ids).size).length;
+  if (card) {
+    $('#review-title').textContent = n ? `Rescue ${fmtN(n)} photo${n === 1 ? '' : 's'} · about ${fmtBytes(bytes)}` : 'Nothing to rescue';
+    $('#review-sub').textContent = n
+      ? `from ${fmtN(groups)} cluster${groups === 1 ? '' : 's'} · into a folder (↵) or into Photos (⇧↵) · click or X to leave one on the card`
+      : 'Keep the photos to rescue (1–9, or A for a whole cluster) and they show here.';
+  } else {
+    $('#review-title').textContent = n ? `Delete ${fmtN(n)} photo${n === 1 ? '' : 's'} · frees about ${fmtBytes(bytes)}` : 'Nothing to delete';
+    const favs = ids.filter((id) => S.byId.get(id)?.fav).length;
+    $('#review-sub').textContent = n
+      ? `from ${fmtN(groups)} cluster${groups === 1 ? '' : 's'} at a ${fmtWindow(RV.data.window)} window${favs ? ` · ${favs} favorite${favs === 1 ? '' : 's'} marked with X` : ''} · click or X to keep one`
+      : 'Keep at least one photo in a cluster (1–9) and the rest of it will show here.';
+  }
   $('#delete-btn').disabled = !n || RV.busy;
+  $('#rescue-photos-btn').disabled = !n || RV.busy || !photosAllowed();
   const grid = $('#review-grid');
   grid.replaceChildren();
   if (!RV.data.clusters.length) {
@@ -2448,11 +2508,11 @@ function renderReview() {
   }
   let k = 0;
   for (const g of RV.data.clusters) {
-    const d = delOf(g.ids);
+    const d = pickOf(g.ids);
     const box = el('div', 'rgroup');
     const a = S.byId.get(g.ids[0]);
     const head = el('div', 'rgroup-head');
-    head.append(el('span', '', a ? `${fmtDay(a)}  ${fmtTime(a).slice(0, 5)}` : ''), el('span', 'muted', `${d.size} of ${g.ids.length} go`));
+    head.append(el('span', '', a ? (a.undated ? 'No date' : `${fmtDay(a)}  ${fmtTime(a).slice(0, 5)}`) : ''), el('span', 'muted', `${d.size} of ${g.ids.length} ${card ? 'to rescue' : 'go'}`));
     box.append(head);
     const row = el('div', 'rrow');
     for (const id of g.ids) {
@@ -2462,18 +2522,22 @@ function renderReview() {
       t.dataset.id = id;
       t.dataset.k = d.has(id) ? String(k++) : '';
       t.classList.toggle('keep', S.keep.has(id));
-      t.classList.toggle('del', d.has(id));
+      t.classList.toggle('del', !card && d.has(id));
+      t.classList.toggle('pick', d.has(id));
       const r = aspectOf(x);
       const w = Math.min(150, 112 * r);
       const pic = el('div', 'pic');
       pic.style.width = `${Math.round(w)}px`;
       pic.style.height = `${Math.round(w / r)}px`;
       pic.append(strike());
-      if (d.has(id)) pic.classList.add('del');
+      if (!card && d.has(id)) pic.classList.add('del');
       if (x.fav) pic.append(el('span', 'badge', '♥'));
+      if (card && S.rescued.has(id)) pic.append(el('span', 'badge', '✓'));
       t.append(pic);
       t.onclick = () => reviewToggle(id);
-      t.title = d.has(id) ? 'Will be deleted. Click (or X) to keep it.' : S.keep.has(id) ? 'Kept' : 'Stays';
+      t.title = card
+        ? d.has(id) ? 'To rescue. Click (or X) to leave it on the card.' : 'Stays on the card. Click to rescue it too.'
+        : d.has(id) ? 'Will be deleted. Click (or X) to keep it.' : S.keep.has(id) ? 'Kept' : 'Stays';
       const ready = thumbReady(id);
       const put = (img) => img && img.naturalWidth && pic.prepend(onScreen(img.cloneNode()));
       if (ready) put(ready);
@@ -2488,7 +2552,7 @@ function renderReview() {
 }
 
 function moveReviewCursor(i) {
-  const tiles = [...document.querySelectorAll('#review-grid .rtile.del')];
+  const tiles = [...document.querySelectorAll('#review-grid .rtile.pick')];
   document.querySelectorAll('#review-grid .rtile.cursor').forEach((t) => t.classList.remove('cursor'));
   if (!tiles.length) return;
   RV.cursor = clamp(i, 0, tiles.length - 1);
@@ -2508,19 +2572,21 @@ function reviewToggle(id) {
     S.keep.add(id);
     S.del.delete(id);
   }
-  S.toDelete += delOf(g.ids).size - before;
+  if (onCard()) S.toDelete = rescueCount();
+  else S.toDelete += delOf(g.ids).size - before;
   updateDeleteCount();
   saveMarks();
   renderReview();
 }
 
 function reviewCursorToggle() {
-  const t = document.querySelectorAll('#review-grid .rtile.del')[RV.cursor];
+  const t = document.querySelectorAll('#review-grid .rtile.pick')[RV.cursor];
   if (t) reviewToggle(t.dataset.id);
 }
 
-function askDelete() {
+function askDelete(shift) {
   if (RV.busy || !RV.data || !reviewIds().length) return;
+  if (onCard()) return doRescue(shift ? 'photos' : 'folder');
   if (!S.server.firstDeleteSeen) {
     $('#first').hidden = false;
     return;
@@ -2603,6 +2669,257 @@ function showCleared(r) {
   box.append(el('div', 'what', msg));
   if (r.deleted && r.allBytes > r.bytes) box.append(el('div', 'total', `In all, Uncapture has cleared ${fmtBytes(r.allBytes)}: ${fmtN(r.allPhotos)} photos.`));
   if (r.undo && r.undo.photos) box.append(undoLine(r.undo));
+  box.hidden = false;
+  clearTimeout(clearedTimer);
+  clearedTimer = setTimeout(() => (box.hidden = true), 12000);
+}
+
+/* ------------------------------------------------------------ a memory card
+
+   The card's photos replace the library's (the server answers for the card
+   while it's open: card.rs, server.rs). A keep means rescue; Review copies
+   what's kept off the card, into a folder or into Photos. Nothing on the
+   card changes. Opening and closing a card reload the page. */
+
+const photosAllowed = () => ['authorized', 'limited'].includes(S.server && S.server.photosAuth);
+const fmtLeft = (s) => (s < 90 ? `${Math.max(1, Math.round(s))} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+
+function setCardMode() {
+  const card = onCard();
+  const name = (S.server.card && S.server.card.name) || 'the card';
+  document.body.classList.toggle('on-card', card);
+  $('#card-mark').hidden = !card;
+  $('#card-mark').textContent = card ? name : '';
+  $('#photos-keyline').hidden = card;
+  $('#card-keyline').hidden = !card;
+  $('#start-lede').textContent = card
+    ? `The photos on ${name}, deleted ones too, found by reading the whole card. Keep the ones to rescue; Review copies them into a folder or into Photos. Nothing on the card changes.`
+    : 'Photos taken close together, side by side. Keep the best; the rest are deleted from Photos.';
+  $('#delete-btn').innerHTML = card ? 'Save to a folder <kbd>↵</kbd>' : 'Delete from Photos… <kbd>↵</kbd>';
+  $('#rescue-photos-btn').hidden = !card;
+  const title = card ? 'Review what will be rescued (R)' : 'Review what will be deleted (R)';
+  $('#review-btn').title = $('#start-review').title = title;
+  if (card) {
+    Object.assign(S.settings, { daily: false, videosOnly: false, screenshotsOnly: false });
+    S.toDelete = 0;
+    pollCard();
+  }
+}
+
+/* The card from start to end: a hairline, darker as far as it has been read,
+   with a tick wherever photos were found (as tall as how many); then the
+   numbers, in words. */
+function renderCard() {
+  const c = onCard() && S.server.card;
+  $('#card-row').hidden = !c;
+  if (!c) return;
+  $('#card-detail').textContent = `— ${c.name} · ${c.detail}`;
+  $('#card-rescan').hidden = !c.done;
+  const svg = $('#card-bar');
+  const W = Math.max(100, Math.round(svg.getBoundingClientRect().width) || 600);
+  const H = 22;
+  const base = H - 1.5;
+  const bins = c.bins || [];
+  const max = Math.max(1, ...bins);
+  let ticks = '';
+  bins.forEach((n, i) => {
+    if (!n) return;
+    const x = (((i + 0.5) / bins.length) * W).toFixed(1);
+    ticks += `M${x} ${base} V${(base - 2 - (n / max) * (H - 6)).toFixed(1)} `;
+  });
+  const x = (c.size ? (c.read / c.size) * W : 0).toFixed(1);
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = `<line class="card-all" x1="0" x2="${W}" y1="${base}" y2="${base}"/><line class="card-read" x1="0" x2="${x}" y1="${base}" y2="${base}"/><path class="card-found" d="${ticks}"/>`;
+  svg.setAttribute('aria-label', `${fmtN(c.found)} photos found; ${Math.round((c.read / (c.size || 1)) * 100)}% of the card read`);
+  const t = $('#card-text');
+  t.replaceChildren();
+  const found = `${fmtN(c.found)} photo${c.found === 1 ? '' : 's'}${c.raws ? ` (${fmtN(c.raws)} RAW)` : ''}`;
+  if (c.done) {
+    const when = c.finished ? ` on ${niceDay(new Date(c.finished * 1000).toISOString().slice(0, 10))}` : '';
+    t.append(`Read in full${when}: `, el('b', '', found), ' found, deleted ones included');
+  } else {
+    const left = c.rate > 0 ? (c.size - c.read) / c.rate : 0;
+    t.append(el('b', '', `${fmtBytes(c.read)} of ${fmtBytes(c.size)}`), ' read · ', el('b', '', found), ' found so far');
+    if (!c.scanning) t.append(' · stopped: it goes on when the card is opened again');
+    else if (left > 0) t.append(` · about ${fmtLeft(left)} left`);
+  }
+  if (c.bad) t.append(` · ${fmtBytes(c.bad)} couldn't be read and was taken as blank`);
+}
+
+// While the card is read: its progress, and the photos as they're found.
+let cardTimer = 0;
+let cardViewerAt = 0;
+async function pollCard() {
+  clearTimeout(cardTimer);
+  if (!onCard()) return;
+  const st = await api('GET', '/api/state').catch(() => null);
+  if (st && st.source === 'card') {
+    const grew = st.library.version !== S.version && !st.library.loading;
+    S.server = { ...S.server, card: st.card, library: st.library };
+    if (!$('#start').hidden) {
+      renderCard();
+      if (grew && !RV.busy) {
+        await loadAssets();
+        ST.bins = chartBins();
+        drawChart();
+        refreshStart();
+      }
+    } else if (grew && !$('#viewer').hidden && $('#review').hidden && !RV.busy && !S.flipping && performance.now() - S.lastKeyAt > 1500 && performance.now() - cardViewerAt > 5000) {
+      cardViewerAt = performance.now();
+      await loadAssets();
+      recluster(null);
+    }
+  }
+  cardTimer = setTimeout(pollCard, st && st.card && !st.card.done ? 1000 : 10000);
+}
+
+// Which card: the ones there are now, looked for again every 2 s.
+const CD = { cards: [], sel: 0, timer: 0, busy: false };
+function openCards() {
+  if (onCard()) return;
+  closeMenu();
+  $('#cards').hidden = false;
+  $('#cards-status').textContent = '';
+  CD.sel = 0;
+  loadCards();
+}
+function closeCards() {
+  $('#cards').hidden = true;
+  clearTimeout(CD.timer);
+}
+async function loadCards() {
+  clearTimeout(CD.timer);
+  if ($('#cards').hidden) return;
+  const r = await api('GET', '/api/card/list').catch((e) => ({ error: e.message }));
+  if (r.error) $('#cards-status').textContent = r.error;
+  if (!CD.busy && r.cards) {
+    CD.cards = r.cards;
+    renderCards();
+  }
+  CD.timer = setTimeout(loadCards, 2000);
+}
+function renderCards() {
+  const box = $('#cards-list');
+  box.replaceChildren();
+  if (!CD.cards.length) box.append(el('div', 'cards-none', S.server.platform === 'darwin' ? 'No card yet. Put one in and it shows here.' : 'No cards here: give a disk image with --card FILE.'));
+  CD.sel = clamp(CD.sel, 0, Math.max(0, CD.cards.length - 1));
+  CD.cards.forEach((c, i) => {
+    const b = el('button', 'card-item' + (i === CD.sel ? ' on' : ''));
+    b.append(el('span', '', c.name), el('span', 'muted', c.detail));
+    b.onclick = () => {
+      CD.sel = i;
+      renderCards();
+    };
+    b.ondblclick = () => readCard();
+    box.append(b);
+  });
+  $('#cards-open').disabled = !CD.cards.length || CD.busy;
+}
+async function readCard() {
+  const c = CD.cards[CD.sel];
+  if (!c || CD.busy) return;
+  CD.busy = true;
+  $('#cards-open').disabled = true;
+  $('#cards-status').textContent = c.id.startsWith('disk') ? "Unmounting the card; macOS then asks for an administrator's password to read it…" : 'Opening it…';
+  await flushMarks();
+  const r = await api('POST', '/api/card/open', { id: c.id }).catch((e) => ({ error: e.message }));
+  CD.busy = false;
+  if (r.error) {
+    $('#cards-status').textContent = r.error;
+    return renderCards();
+  }
+  location.reload();
+}
+// Done with the card: back to the Photos library. (The card stays unmounted,
+// so it can be taken out; its marks are kept for next time.)
+async function closeCard() {
+  await flushMarks();
+  await api('POST', '/api/card/close').catch(() => {});
+  location.reload();
+}
+async function rescanCard() {
+  if (!onCard()) return;
+  const r = await api('POST', '/api/card/rescan').catch((e) => ({ error: e.message }));
+  if (r.error) return toast(r.error);
+  S.server.card = r.card;
+  renderCard();
+  pollCard();
+  toast('Reading the whole card again');
+}
+
+// Review's ↵ (a folder) and ⇧↵ (Photos): the kept photos copied off the card.
+async function doRescue(to) {
+  const ids = reviewIds();
+  if (!ids.length || RV.busy) return;
+  if (to === 'photos' && !photosAllowed()) return toast("Uncapture isn't allowed to add to Photos yet: go back to Photos (I) and allow it first", { ms: 4000 });
+  RV.busy = true;
+  await flushMarks();
+  $('#delete-btn').disabled = $('#rescue-photos-btn').disabled = true;
+  const res = $('#review-result');
+  res.classList.remove('done');
+  res.textContent = `Copying ${fmtN(ids.length)} off the card…`;
+  let pending = true;
+  (async () => {
+    while (pending) {
+      const u = await api('GET', '/api/rescue').catch(() => null);
+      if (!pending) break;
+      const [done, of] = (u && u.rescuing) || [0, 0];
+      if (of) res.textContent = `Copying off the card${to === 'photos' ? ' into Photos' : ''}: ${fmtN(done)} of ${fmtN(of)}…`;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  })();
+  const r = await api('POST', '/api/rescue', { ids, to, window: S.settings.window }).catch((e) => ({ error: e.message, rescued: 0 }));
+  pending = false;
+  RV.busy = false;
+  if (!r.rescued) {
+    res.textContent = `Nothing was rescued${r.error ? `: ${r.error}` : ''}.`;
+    return renderReview();
+  }
+  const st = await api('GET', '/api/state');
+  S.server = st;
+  S.keep = new Set(st.marks.keep);
+  S.del = new Set(st.marks.del);
+  S.rescued = new Set(st.rescued || []);
+  S.toDelete = rescueCount();
+  updateDeleteCount();
+  // back where you were, for the next ones
+  const back = RV.back || {};
+  $('#review').hidden = true;
+  if (back.view === 'viewer' && S.opened) {
+    $('#viewer').hidden = false;
+    await recluster(null, back.anchor);
+    if (back.solo && back.anchor && focusedId() === back.anchor.id) openSolo();
+  } else showStart();
+  showRescued(r);
+}
+
+function showRescued(r) {
+  const box = $('#cleared');
+  box.replaceChildren();
+  const head = el('div', 'cleared');
+  head.append(el('span', 'amount num', fmtBytes(r.bytes || 0)), ' rescued');
+  box.append(head);
+  const n = `${fmtN(r.rescued)} photo${r.rescued === 1 ? '' : 's'}`;
+  box.append(
+    el(
+      'div',
+      'what',
+      r.to === 'photos'
+        ? `Added ${n} to Photos, with ${r.rescued === 1 ? 'its' : 'their'} date and place. A RAW+JPEG pair is one item, as from the camera.`
+        : `Copied ${n} off the card into ${r.folder}, named by when ${r.rescued === 1 ? 'it was' : 'they were'} taken.`
+    )
+  );
+  if (r.failed) box.append(el('div', 'total', `${fmtN(r.failed)} couldn't be copied: ${r.error || "the card didn't answer"}.`));
+  if (r.to === 'folder') {
+    const line = el('div', 'undo');
+    const b = el('button', 'link', S.server.platform === 'darwin' ? 'Show in Finder' : 'Open the folder');
+    b.onclick = (e) => {
+      e.stopPropagation();
+      api('POST', '/api/open', { what: 'rescued' }).catch(() => {});
+    };
+    line.append(b);
+    box.append(line);
+  }
   box.hidden = false;
   clearTimeout(clearedTimer);
   clearedTimer = setTimeout(() => (box.hidden = true), 12000);
@@ -2882,9 +3199,9 @@ const MENU = [
     { id: 'keep', label: 'Keep photo', key: '↵  or 1–9', press: { key: 'Enter' }, when: inViewer, on: () => S.keep.has(focusedId()) },
     { id: 'keepall', label: 'Keep all in the cluster', key: 'A', press: { key: 'a' }, when: inViewer },
     { id: 'clear', label: "Clear the cluster's marks", key: '0', press: { key: '0', code: 'Digit0' }, when: inViewer },
-    { id: 'mark', label: 'Mark photo for deletion', key: 'D  or X', press: { key: 'd' }, when: inViewer, on: () => S.del.has(focusedId()) },
-    { id: 'favorite', label: 'Favorite in Photos (♥)', key: 'S', press: { key: 's' }, when: inViewer, on: () => !!S.byId.get(focusedId())?.fav },
-    { id: 'hide', label: 'Hide in Photos', key: 'H', press: { key: 'h' }, when: inViewer },
+    { id: 'mark', label: 'Mark photo for deletion', key: 'D  or X', press: { key: 'd' }, when: () => inViewer() && !onCard(), on: () => S.del.has(focusedId()) },
+    { id: 'favorite', label: 'Favorite in Photos (♥)', key: 'S', press: { key: 's' }, when: () => inViewer() && !onCard(), on: () => !!S.byId.get(focusedId())?.fav },
+    { id: 'hide', label: 'Hide in Photos', key: 'H', press: { key: 'h' }, when: () => inViewer() && !onCard() },
   ]],
   ['Look closely', [
     { id: 'large', label: 'Large view', key: 'Space', press: { key: ' ' }, when: inViewer, on: () => !!S.solo },
@@ -2897,16 +3214,23 @@ const MENU = [
     { id: 'longer', label: 'Longer window', key: ']', press: { key: ']' }, when: () => authorized() && $('#review').hidden },
     { id: 'shorter', label: 'Shorter window', key: '[', press: { key: '[' }, when: () => authorized() && $('#review').hidden },
     { id: 'clustersonly', label: 'Clusters only', key: 'C', press: { key: 'c' }, when: () => authorized() && $('#review').hidden, on: () => S.settings.clustersOnly },
-    { id: 'screenshotsonly', label: 'Screenshots only', key: 'P', press: { key: 'p' }, when: () => authorized() && $('#review').hidden, on: () => S.settings.screenshotsOnly },
-    { id: 'videosonly', label: 'Videos only', key: 'V', press: { key: 'v' }, when: () => authorized() && $('#review').hidden, on: () => S.settings.videosOnly },
-    { id: 'daily', label: 'Daily cleanup (on this day)', key: 'T', press: { key: 't' }, when: () => authorized() && $('#review').hidden, on: () => S.settings.daily },
+    { id: 'screenshotsonly', label: 'Screenshots only', key: 'P', press: { key: 'p' }, when: () => authorized() && !onCard() && $('#review').hidden, on: () => S.settings.screenshotsOnly },
+    { id: 'videosonly', label: 'Videos only', key: 'V', press: { key: 'v' }, when: () => authorized() && !onCard() && $('#review').hidden, on: () => S.settings.videosOnly },
+    { id: 'daily', label: 'Daily cleanup (on this day)', key: 'T', press: { key: 't' }, when: () => authorized() && !onCard() && $('#review').hidden, on: () => S.settings.daily },
     { id: 'start', label: 'Dates and filters…', key: 'O', press: { key: 'o' }, when: inViewerAny },
   ]],
   ['Review and delete', [
     { id: 'review', label: 'Review deletions', key: 'R', press: { key: 'r' }, when: () => authorized(), on: () => !$('#review').hidden },
-    { id: 'delete', label: 'Delete from Photos…', key: '↵ in Review', press: { key: 'Enter' }, when: () => !$('#review').hidden && !!RV.data && reviewIds().length > 0 },
+    { id: 'delete', label: 'Delete from Photos…', key: '↵ in Review', press: { key: 'Enter' }, when: () => !onCard() && !$('#review').hidden && !!RV.data && reviewIds().length > 0 },
     { id: 'undo', label: 'Undo', key: 'B  or ⌘Z', press: { key: 'b' }, when: () => authorized() && UNDO.stack.length > 0 && !UNDO.busy && !RV.busy },
     { id: 'openphotos', label: 'Open Photos', key: '', press: { key: 'OpenPhotos' } },
+  ]],
+  ['Memory card', [
+    { id: 'card', label: 'Rescue photos from a memory card…', key: 'I', press: { key: 'i' }, when: () => !onCard() },
+    { id: 'closecard', label: 'Back to Photos (done with the card)', key: 'I', press: { key: 'i' }, when: () => onCard() },
+    { id: 'rescuefolder', label: 'Rescue into a folder', key: '↵ in Review', press: { key: 'Enter' }, when: () => onCard() && !$('#review').hidden && !!RV.data && reviewIds().length > 0 },
+    { id: 'rescuephotos', label: 'Rescue into Photos', key: '⇧↵ in Review', press: { key: 'Enter', shiftKey: true }, when: () => onCard() && !$('#review').hidden && !!RV.data && reviewIds().length > 0 && photosAllowed() },
+    { id: 'rescan', label: 'Read the card again', key: '', press: { key: 'CardRescan' }, when: () => onCard() && !!S.server.card && S.server.card.done },
   ]],
   ['Help', [
     { id: 'menu', label: 'Menu', key: 'M', press: { key: 'm' } },
@@ -2961,7 +3285,7 @@ function buildHelp() {
     'Review and delete': [['← →  ↑ ↓', 'move between photos that go'], ['X  click', 'keep it instead'], ['Esc  R', 'close']],
     'Look closely': [['1 – 9  Tab', 'switch photo in the large view'], ['j k', 'photo by photo, across clusters'], ['Esc  Space', 'back from the large view'], ['click · double-click', 'back · actual pixels']],
   };
-  const skip = new Set(['next', 'prev', 'next10', 'prev10', 'nextphoto', 'prevphoto', 'menu', 'keys', 'openphotos']);
+  const skip = new Set(['next', 'prev', 'next10', 'prev10', 'nextphoto', 'prevphoto', 'menu', 'keys', 'openphotos', 'rescan']);
   const cols = [el('dl'), el('dl')];
   MENU.forEach(([title, items], gi) => {
     const dl = cols[gi < 2 ? 0 : 1];
@@ -2996,6 +3320,7 @@ function onKey(e) {
   const lower = k.length === 1 ? k.toLowerCase() : k;
 
   if (k === 'OpenPhotos') return api('POST', '/api/open', { what: 'photos' }).catch(() => {});
+  if (k === 'CardRescan') return rescanCard();
 
   if (!$('#menu').hidden) {
     if (k === 'ArrowDown' || k === 'ArrowUp') {
@@ -3026,6 +3351,16 @@ function onKey(e) {
     return e.preventDefault();
   }
 
+  if (!$('#cards').hidden) {
+    if (k === 'Escape' || lower === 'i') closeCards();
+    else if (k === 'ArrowDown' || k === 'ArrowUp' || lower === 'j' || lower === 'k') {
+      CD.sel += k === 'ArrowDown' || lower === 'j' ? 1 : -1;
+      renderCards();
+    } else if (k === 'Enter') readCard();
+    else return;
+    return e.preventDefault();
+  }
+
   if (!$('#first').hidden) {
     if (k === 'Enter') doDelete();
     else if (k === 'Escape') $('#first').hidden = true;
@@ -3034,6 +3369,7 @@ function onKey(e) {
 
   if (!$('#auth').hidden) {
     if (k === 'Enter') (S.server.auth === 'notDetermined' ? $('#auth-allow') : $('#auth-open')).click();
+    else if (lower === 'i') openCards();
     return e.preventDefault();
   }
 
@@ -3044,7 +3380,7 @@ function onKey(e) {
 
   if (!$('#review').hidden) {
     if (k === 'Escape' || lower === 'r') closeReview();
-    else if (k === 'Enter') askDelete();
+    else if (k === 'Enter') askDelete(e.shiftKey);
     else if (lower === 'x') reviewCursorToggle();
     else if (k === 'ArrowRight' || k === 'ArrowDown' || lower === 'j') moveReviewCursor(RV.cursor + 1);
     else if (k === 'ArrowLeft' || k === 'ArrowUp' || lower === 'k') moveReviewCursor(RV.cursor - 1);
@@ -3056,6 +3392,12 @@ function onKey(e) {
 
   // the window and the filters work on the start screen and in the viewer
   if (authorized()) {
+    if (lower === 'i') {
+      onCard() ? closeCard() : openCards();
+      return e.preventDefault();
+    }
+    // (a card has no videos, screenshots or daily cleanup)
+    if (onCard() && (lower === 'v' || lower === 'p' || lower === 't')) return e.preventDefault();
     if (k === '[' || k === ']') {
       stepWindow(k === ']' ? 1 : -1);
       return e.preventDefault();
@@ -3199,6 +3541,12 @@ function bindUi() {
   bindStart();
   bindDragOut();
   $('#auth-allow').onclick = () => allowAccess();
+  $('#auth-card').onclick = $('#start-card').onclick = () => openCards();
+  $('#card-close').onclick = () => closeCard();
+  $('#card-rescan').onclick = () => rescanCard();
+  $('#cards-cancel').onclick = () => closeCards();
+  $('#cards-open').onclick = () => readCard();
+  $('#rescue-photos-btn').onclick = () => askDelete(true);
   $('#auth-open').onclick = () => api('POST', '/api/open', { what: 'privacy' }).catch(() => {});
   $('#filters-btn').onclick = () => showStart();
   $('#review-btn').onclick = () => ($('#review').hidden ? openReview() : closeReview());
@@ -3284,6 +3632,7 @@ function bindUi() {
         }
       }
       if (!$('#start').hidden) (S.settings.daily ? drawCalendar() : drawChart());
+      if (!$('#start').hidden) renderCard();
       if (!$('#viewer').hidden) render();
     }, 80);
   });
